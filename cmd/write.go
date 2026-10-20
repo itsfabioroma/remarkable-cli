@@ -1,11 +1,9 @@
 package cmd
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/itsfabioroma/remarkable-cli/pkg/encoding/rm"
@@ -18,6 +16,10 @@ var (
 	writeText    string
 	writePage    int
 	writeNewPage bool
+	writeHand    bool
+	writeTool    string
+	writeColor   string
+	writeSize    float64
 )
 
 var writeCmd = &cobra.Command{
@@ -28,7 +30,8 @@ var writeCmd = &cobra.Command{
 When writing to an existing page, appends below existing content. Use --new-page to add a fresh page.`,
 	Example: `  remarkable write "NB" --text "Hello"
   remarkable write "NB" --text "More" --new-page
-  remarkable write "NB" --text "Page 2" --page 2`,
+  remarkable write "NB" --text "Page 2" --page 2
+  remarkable write "NB" --text "Dear diary" --hand --tool ballpoint --color blue`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if writeText == "" {
@@ -54,54 +57,29 @@ When writing to an existing page, appends below existing content. Use --new-page
 		}
 		pageIDs := content.PageIDs()
 
-		// grab a real .rm from this notebook as template
-		var templateData []byte
-		for _, pid := range pageIDs {
-			rc, err := sshT.ReadFile(doc.ID, pid+".rm")
-			if err != nil {
-				continue
-			}
-			templateData, _ = io.ReadAll(rc)
-			rc.Close()
-			if len(templateData) > 100 {
-				break
-			}
-		}
-		if templateData == nil {
-			return fmt.Errorf("no existing pages to use as template (need at least one page with content)")
+		author, err := resolveAuthor(sshT, "")
+		if err != nil {
+			return err
 		}
 
 		// determine target page
 		var targetPageID string
 		var existingRMData []byte
+		newPage := writeNewPage || len(pageIDs) == 0
 
-		if writeNewPage {
+		switch {
+		case newPage:
 			targetPageID = uuid.New().String()
-			if err := addPageToContentAtEnd(sshT, doc.ID, rawContent, targetPageID); err != nil {
-				return err
-			}
-			pageIDs = append(pageIDs, targetPageID)
-
-		} else if writePage > 0 {
+		case writePage > 0:
 			idx := writePage - 1
 			if idx < 0 || idx >= len(pageIDs) {
 				return fmt.Errorf("page %d does not exist (notebook has %d pages)", writePage, len(pageIDs))
 			}
 			targetPageID = pageIDs[idx]
-
-			// read existing page content to find bottom
-			rc, err := sshT.ReadFile(doc.ID, targetPageID+".rm")
-			if err == nil {
-				existingRMData, _ = io.ReadAll(rc)
-				rc.Close()
-			}
-
-		} else {
-			if len(pageIDs) == 0 {
-				return fmt.Errorf("notebook has no pages")
-			}
+		default:
 			targetPageID = pageIDs[len(pageIDs)-1]
-
+		}
+		if !newPage {
 			rc, err := sshT.ReadFile(doc.ID, targetPageID+".rm")
 			if err == nil {
 				existingRMData, _ = io.ReadAll(rc)
@@ -112,45 +90,95 @@ When writing to an existing page, appends below existing content. Use --new-page
 		// find where to start text vertically
 		startY := float32(200)
 		if len(existingRMData) > 0 {
-			// find the bottom of existing content
-			bottomY := findBottomY(existingRMData)
-			if bottomY > 100 {
+			if bottomY := findBottomY(existingRMData); bottomY > 100 {
 				startY = bottomY + 60 // gap below existing content
 			}
 		}
 
-		// render text with auto-scaling and word wrapping
-		textLines, _ := render.RenderTextAutoScale(writeText, startY,
-			model.PenFineliner2, model.ColorBlack, 2.0)
-
-		if len(textLines) == 0 {
-			return fmt.Errorf("text produced no strokes")
-		}
-
-		// build .rm: use template for block structure, inject our strokes
-		// for existing pages, keep existing strokes and ADD ours
-		var rmData []byte
-		if len(existingRMData) > 0 && !writeNewPage {
-			// append to existing page: keep all existing blocks + add new strokes
-			rmData, err = appendStrokesToPage(existingRMData, textLines)
+		var textLines []rm.Line
+		var handPaths [][]rm.Vec
+		if writeHand {
+			// handwriting: natural layout, every stroke through the pen model
+			margin := 130.0
+			w := float64(rm.PaperPro.A)
+			handPaths, _ = render.Handwrite(writeText, render.HandOptions{
+				Left: -w/2 + margin, Top: float64(startY), Width: w - 2*margin,
+				Seed: int64(len(writeText)) * 31,
+			})
+			if len(handPaths) == 0 {
+				return fmt.Errorf("text produced no strokes")
+			}
 		} else {
-			// new page: template stripped of strokes + our strokes
-			rmData, err = rm.BuildPageFromTemplate(textLines, "5a7cebef-607a-495b-b747-32eb39d8c423", templateData)
-		}
-		if err != nil {
-			return fmt.Errorf("cannot build page: %w", err)
+			// render text with auto-scaling and word wrapping
+			textLines, _ = render.RenderTextAutoScale(writeText, startY,
+				model.PenFineliner2, model.ColorBlack, 2.0)
+			if len(textLines) == 0 {
+				return fmt.Errorf("text produced no strokes")
+			}
 		}
 
-		// write to device
-		rmPath := filepath.Join("/home/root/.local/share/remarkable/xochitl",
-			doc.ID, targetPageID+".rm")
-		sshT.RunCommand(fmt.Sprintf("mkdir -p /home/root/.local/share/remarkable/xochitl/%s", doc.ID))
+		// load the page (or create one exactly like the device does) and
+		// append the strokes as this tablet's author with proper CRDT links
+		var page *rm.File
+		if len(existingRMData) > 0 {
+			if page, err = rm.Decode(existingRMData); err != nil {
+				return fmt.Errorf("cannot parse page: %w", err)
+			}
+		} else {
+			paper := rm.PaperPro
+			if len(pageIDs) > 0 {
+				if f := loadPage(sshT, doc.ID, pageIDs[len(pageIDs)-1]); f != nil {
+					paper = f.PaperSize()
+				}
+			}
+			page = rm.NewPage(author, paper)
+		}
+		ed := page.NewEditor(author)
+		layer := page.CurrentLayer()
+		if writeHand {
+			pen, err := toPen(drawPenSpec{Tool: writeTool, Color: writeColor, Size: writeSize}, nil)
+			if err != nil {
+				return err
+			}
+			for i, path := range handPaths {
+				pen.Seed = int64(i + 1)
+				if _, err := ed.AddLine(layer, pen.Stroke(path)); err != nil {
+					return err
+				}
+			}
+		}
+		for _, l := range textLines {
+			lv := &rm.LineValue{
+				Tool:           uint32(l.Tool),
+				Color:          uint32(l.Color),
+				ThicknessScale: l.ThicknessScale,
+				Points:         l.Points,
+				Timestamp:      rm.CrdtId{Part1: 0, Part2: 1},
+			}
+			if _, err := ed.AddLine(layer, lv); err != nil {
+				return err
+			}
+		}
+		rmData := page.Encode()
 
-		if err := sshT.WriteRawFile(rmPath, rmData); err != nil {
+		// write to device atomically
+		dir := filepath.Join("/home/root/.local/share/remarkable/xochitl", doc.ID)
+		rmPath := filepath.Join(dir, targetPageID+".rm")
+		sshT.RunCommand(fmt.Sprintf("mkdir -p %q", dir))
+		if err := sshT.WriteRawFile(rmPath+".tmp", rmData); err != nil {
 			return err
 		}
+		if _, err := sshT.RunCommand(fmt.Sprintf("mv -f %q %q", rmPath+".tmp", rmPath)); err != nil {
+			return err
+		}
+		if newPage {
+			if err := addPageToContentAtEnd(sshT, doc.ID, rawContent, targetPageID); err != nil {
+				return err
+			}
+			pageIDs = append(pageIDs, targetPageID)
+		}
 
-		sshT.RunCommand("systemctl restart xochitl")
+		sshT.RestartUI()
 
 		pageNum := len(pageIDs)
 		if writePage > 0 {
@@ -163,9 +191,10 @@ When writing to an existing page, appends below existing content. Use --new-page
 			"pageId":  targetPageID,
 			"page":    pageNum,
 			"text":    writeText,
-			"strokes": len(textLines),
+			"strokes": len(textLines) + len(handPaths),
 			"bytes":   len(rmData),
-			"newPage": writeNewPage,
+			"newPage": newPage,
+			"author":  author.String(),
 			"status":  "written",
 		})
 		return nil
@@ -194,113 +223,9 @@ func findBottomY(rmData []byte) float32 {
 	return maxY
 }
 
-// appendStrokesToPage adds new strokes to an existing .rm file (preserving all existing content)
-func appendStrokesToPage(existingData []byte, newLines []rm.Line) ([]byte, error) {
-	// find parentID and max sequence from existing data
-	parentID := rm.CrdtId{Part1: 0, Part2: 11}
-	maxSeq := uint64(100)
-
-	blocks, _ := rm.ParseBlocks(existingData)
-	for _, b := range blocks {
-		if b.Type == rm.BlockSceneLineItem {
-			if ld, ok := b.Data.(*rm.SceneLineData); ok {
-				if !ld.ParentID.Zero() {
-					parentID = ld.ParentID
-				}
-				if ld.ItemID.Part2 > maxSeq {
-					maxSeq = ld.ItemID.Part2
-				}
-			}
-		}
-	}
-
-	// copy entire existing file as-is
-	w := rm.NewWriter()
-	w.WriteBytes(existingData)
-
-	// append new LineItem blocks at the end
-	for i, line := range newLines {
-		seq := maxSeq + uint64(i) + 1
-		itemID := rm.CrdtId{Part1: 1, Part2: seq}
-
-		sub := rm.NewWriter()
-		sub.WriteTag(1, rm.TagID)
-		sub.WriteCrdtId(parentID)
-		sub.WriteTag(2, rm.TagID)
-		sub.WriteCrdtId(itemID)
-		sub.WriteTag(3, rm.TagID)
-		sub.WriteCrdtId(rm.CrdtId{})
-		sub.WriteTag(4, rm.TagID)
-		sub.WriteCrdtId(rm.CrdtId{})
-		sub.WriteTag(5, rm.TagByte4)
-		sub.WriteUint32(0)
-
-		inner := rm.NewWriter()
-		inner.WriteUint8(0x03)
-		inner.WriteTag(1, rm.TagByte4)
-		inner.WriteUint32(uint32(line.Tool))
-		inner.WriteTag(2, rm.TagByte4)
-		inner.WriteUint32(uint32(line.Color))
-		inner.WriteTag(3, rm.TagByte8)
-		inner.WriteFloat64(line.ThicknessScale)
-
-		pointData := rm.NewWriter()
-		pointData.WritePointsV2(line.Points)
-		inner.WriteTag(5, rm.TagLength4)
-		inner.WriteUint32(uint32(len(pointData.Bytes())))
-		inner.WriteBytes(pointData.Bytes())
-
-		sub.WriteTag(6, rm.TagLength4)
-		sub.WriteUint32(uint32(len(inner.Bytes())))
-		sub.WriteBytes(inner.Bytes())
-
-		w.WriteUint32(uint32(len(sub.Bytes())))
-		w.WriteByte(0)
-		w.WriteByte(2)
-		w.WriteByte(2)
-		w.WriteByte(uint8(rm.BlockSceneLineItem))
-		w.WriteBytes(sub.Bytes())
-	}
-
-	return w.Bytes(), nil
-}
-
 // addPageToContentAtEnd adds a new page at the END of the notebook
 func addPageToContentAtEnd(sshT sshWriter, docID string, rawContent []byte, newPageID string) error {
-	var raw map[string]any
-	json.Unmarshal(rawContent, &raw)
-
-	pageCount := 0
-	if pc, ok := raw["pageCount"].(float64); ok {
-		pageCount = int(pc)
-	}
-
-	seq := pageCount + 1
-	ts := fmt.Sprintf("1:%d", seq)
-	now := fmt.Sprintf("%d", time.Now().UnixMilli())
-
-	// generate idx that sorts AFTER all existing pages
-	// use "zz..." prefix which sorts after all lowercase alpha values
-	lastIdx := fmt.Sprintf("zz%04d", seq)
-
-	newPage := map[string]any{
-		"id":       newPageID,
-		"idx":      map[string]any{"timestamp": ts, "value": lastIdx},
-		"template": map[string]any{"timestamp": ts, "value": "Blank"},
-		"modifed":  now,
-	}
-
-	if cPages, ok := raw["cPages"].(map[string]any); ok {
-		pages, _ := cPages["pages"].([]any)
-		pages = append(pages, newPage)
-		cPages["pages"] = pages
-	}
-
-	raw["pageCount"] = pageCount + 1
-
-	newContent, _ := json.MarshalIndent(raw, "", "    ")
-	contentPath := filepath.Join("/home/root/.local/share/remarkable/xochitl", docID+".content")
-	return sshT.WriteRawFile(contentPath, newContent)
+	return insertPageNative(sshT, docID, rawContent, newPageID, "Blank", 0)
 }
 
 type sshWriter interface {
@@ -312,6 +237,10 @@ func init() {
 	writeCmd.Flags().StringVar(&writeText, "text", "", "text to write (required)")
 	writeCmd.Flags().IntVar(&writePage, "page", 0, "page number (1-indexed, 0=last)")
 	writeCmd.Flags().BoolVar(&writeNewPage, "new-page", false, "create a new page")
+	writeCmd.Flags().BoolVar(&writeHand, "hand", false, "write in natural handwriting through the native pen model")
+	writeCmd.Flags().StringVar(&writeTool, "tool", "ballpoint", "pen for --hand (ballpoint, fineliner, pencil, marker, calligraphy, ...)")
+	writeCmd.Flags().StringVar(&writeColor, "color", "black", "colour for --hand (name or #RRGGBB)")
+	writeCmd.Flags().Float64Var(&writeSize, "size", 2, "pen size for --hand: 1 thin, 2 medium, 3 thick")
 	writeCmd.MarkFlagRequired("text")
 	rootCmd.AddCommand(writeCmd)
 }

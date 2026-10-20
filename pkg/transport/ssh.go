@@ -370,13 +370,19 @@ func (t *SSHTransport) RunCommand(cmd string) (string, error) {
 }
 
 // RestartUI restarts the xochitl service
+// RestartUICommand restarts xochitl without tripping systemd's start
+// limit: xochitl.service allows 4 starts per 600s and then fails into
+// emergency.target, which reboots the tablet. reset-failed clears the
+// rate counter first, so repeated CLI writes stay safe.
+const RestartUICommand = "systemctl reset-failed xochitl 2>/dev/null; systemctl restart xochitl"
+
 func (t *SSHTransport) RestartUI() error {
 	session, err := t.sshClient.NewSession()
 	if err != nil {
 		return err
 	}
 	defer session.Close()
-	return session.Run("systemctl restart xochitl")
+	return session.Run(RestartUICommand)
 }
 
 // WatchChanges polls for file changes and emits events

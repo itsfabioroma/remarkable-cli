@@ -73,7 +73,7 @@ var tagCmd = &cobra.Command{
 			return err
 		}
 
-		sshT.RunCommand("systemctl restart xochitl")
+		sshT.RestartUI()
 
 		action := "added"
 		if rmTag {

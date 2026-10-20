@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/itsfabioroma/remarkable-cli/pkg/model"
@@ -86,7 +85,7 @@ var pagesAddCmd = &cobra.Command{
 			return err
 		}
 
-		sshT.RunCommand("systemctl restart xochitl")
+		sshT.RestartUI()
 
 		output(map[string]any{
 			"id":       newPageID,
@@ -143,7 +142,7 @@ var pagesRmCmd = &cobra.Command{
 		rmPath := filepath.Join("/home/root/.local/share/remarkable/xochitl", doc.ID, removedID+".rm")
 		sshT.RunCommand(fmt.Sprintf("rm -f %s", rmPath))
 
-		sshT.RunCommand("systemctl restart xochitl")
+		sshT.RestartUI()
 
 		output(map[string]any{
 			"page":     pageNum,
@@ -188,7 +187,7 @@ var pagesMoveCmd = &cobra.Command{
 			return err
 		}
 
-		sshT.RunCommand("systemctl restart xochitl")
+		sshT.RestartUI()
 
 		output(map[string]any{
 			"notebook": doc.Name,
@@ -236,48 +235,7 @@ func readContent(sshT interface {
 }
 
 func addPageToContent(sshT sshWriter, docID string, rawContent []byte, newPageID, template string, afterPage int) error {
-	var raw map[string]any
-	json.Unmarshal(rawContent, &raw)
-
-	if template == "" {
-		template = "Blank"
-	}
-
-	pageCount := 0
-	if pc, ok := raw["pageCount"].(float64); ok {
-		pageCount = int(pc)
-	}
-
-	seq := pageCount + 1
-	ts := fmt.Sprintf("1:%d", seq)
-
-	newPage := map[string]any{
-		"id":       newPageID,
-		"idx":      map[string]any{"timestamp": ts, "value": fmt.Sprintf("p%d", seq)},
-		"template": map[string]any{"timestamp": ts, "value": template},
-		"modifed":  fmt.Sprintf("%d", time.Now().UnixMilli()),
-	}
-
-	if cPages, ok := raw["cPages"].(map[string]any); ok {
-		pages, _ := cPages["pages"].([]any)
-		if afterPage > 0 && afterPage <= len(pages) {
-			// insert after specific page
-			newPages := make([]any, 0, len(pages)+1)
-			newPages = append(newPages, pages[:afterPage]...)
-			newPages = append(newPages, newPage)
-			newPages = append(newPages, pages[afterPage:]...)
-			pages = newPages
-		} else {
-			pages = append(pages, newPage)
-		}
-		cPages["pages"] = pages
-	}
-
-	raw["pageCount"] = pageCount + 1
-
-	newContent, _ := json.MarshalIndent(raw, "", "    ")
-	contentPath := filepath.Join("/home/root/.local/share/remarkable/xochitl", docID+".content")
-	return sshT.WriteRawFile(contentPath, newContent)
+	return insertPageNative(sshT, docID, rawContent, newPageID, template, afterPage)
 }
 
 func removePageFromContent(sshT sshWriter, docID string, rawContent []byte, pageIdx int) error {
@@ -393,7 +351,7 @@ var pagesCopyCmd = &cobra.Command{
 			return err
 		}
 
-		sshT.RunCommand("systemctl restart xochitl")
+		sshT.RestartUI()
 
 		output(map[string]any{
 			"source":      srcDoc.Name,
@@ -478,7 +436,7 @@ var pagesMoveToCmd = &cobra.Command{
 		// delete source .rm file
 		sshT.RunCommand(fmt.Sprintf("rm -f %s", srcRmPath))
 
-		sshT.RunCommand("systemctl restart xochitl")
+		sshT.RestartUI()
 
 		output(map[string]any{
 			"source":      srcDoc.Name,

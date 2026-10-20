@@ -69,7 +69,7 @@ If no password is given, prompts interactively.`,
 
 		escaped := strings.ReplaceAll(strings.Join(lines, "\n"), "'", "'\\''")
 		sshT.RunCommand(fmt.Sprintf("printf '%%s' '%s' > %s", escaped, xochitlConf))
-		sshT.RunCommand("systemctl restart xochitl")
+		sshT.RestartUI()
 
 		output(map[string]any{"status": "changed"})
 		return nil
