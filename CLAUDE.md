@@ -16,8 +16,10 @@ cmd/           cobra commands (ls, get, put, rm, mv, mkdir, export, watch, splas
 pkg/transport/ SSH + Cloud transports, auto-detect
 pkg/extract/   EPUB text extraction, highlight parsing
 pkg/model/     Document, Metadata, Tree, Pen types, Error envelope
-pkg/encoding/  v6 .rm binary parser (strokes, authors)
+pkg/encoding/  v6 .rm codec: full typed decode/encode (scene.go), CRDT editor (edit.go), native pen synthesis (pen.go); spec in docs/rm-format/
 pkg/render/    SVG renderer
+pkg/dark/      dark mode: PDF inversion (Difference-blend overlay, stays vector), EPUB dark CSS, black-page PDF notebooks
+pkg/darkmode/  temporary system-wide display transform; firmware-guarded native shim, SSH on/off/status
 pkg/auth/      Cloud auth (device registration, token management)
 ```
 

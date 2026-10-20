@@ -89,6 +89,37 @@ remarkable splash restore                 # restore original
 ```
 Screens: sleep, poweroff, starting, battery, reboot. Auto-resizes to 1620x2160. Requires SSH.
 
+### Dark mode (white on black)
+```bash
+remarkable darkmode on                     # temporary system-wide dark display, including menus
+remarkable darkmode off                    # restore normal rendering
+remarkable darkmode status                 # supported/enabled/active plus firmware identity
+```
+Requires SSH and the supported Paper Pro 3.29.0.153 build (exact xochitl hash
+checked). On/off restart the UI. Reboot clears the setting; any later UI process
+restart falls back to normal rendering, and `darkmode on` re-enables it.
+While installed, tap the top-right battery indicator for quick settings and its **Dark mode** switch
+for changing between dark and white without restarting the UI. `status`
+reports the running helper as `active` and the selected appearance as `dark`.
+CLI `off` removes the helper and its menu switch.
+Transforms the display without changing documents or stored pen colors.
+Use normal Blank/light templates and the black pen (shown white on screen).
+Already dark documents appear light while enabled. White new pages with dark
+toolbars can mean the last-used template is the earlier custom Dark Blank;
+select normal Blank instead. Do not claim success from
+`enabled` alone: `active` verifies that the current UI process has run the display transform.
+
+For document copies that remain dark independently of the display setting:
+
+```bash
+remarkable new "Night notes" --dark             # notebook of black pages (PDF), write with white/colour pens
+remarkable new "Night notes" --dark --pages 200 # page count (default 100)
+remarkable put paper.pdf --dark                 # upload an inverted copy
+remarkable put book.epub --dark                 # EPUB: dark stylesheet, still reflowable
+remarkable dark "Deep Work"                     # dark copy of a doc already on the device → "Deep Work (dark)"
+```
+PDFs keep vector text, so highlighting and search still work, but images come out as negatives. `new --dark` uses a PDF because the tablet only lets Connect subscribers apply custom templates. `new --dark` requires SSH; `dark` and `put --dark` work on either transport.
+
 ### Read document text
 ```bash
 remarkable read "Document Name"              # full text from PDF/EPUB
